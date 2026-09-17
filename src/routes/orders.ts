@@ -55,19 +55,54 @@ router.get('/', authenticateToken, requireApproved, async (req: AuthenticatedReq
   }
 });
 
+export function getUpcomingIsoDateForDayName(inputStr: string): string {
+  if (!inputStr) return new Date().toISOString().split('T')[0];
+
+  const isoMatch = inputStr.match(/\b\d{4}-\d{2}-\d{2}\b/);
+  if (isoMatch) return isoMatch[0];
+
+  const firstWord = inputStr.trim().split(' ')[0];
+  const daysMap: Record<string, number> = {
+    Sunday: 0, sunday: 0,
+    Monday: 1, monday: 1,
+    Tuesday: 2, tuesday: 2,
+    Wednesday: 3, wednesday: 3,
+    Thursday: 4, thursday: 4,
+    Friday: 5, friday: 5,
+    Saturday: 6, saturday: 6,
+  };
+
+  const targetDay = daysMap[firstWord];
+  if (targetDay === undefined) return inputStr;
+
+  const today = new Date();
+  const currentDay = today.getDay();
+  let diff = targetDay - currentDay;
+  if (diff < 0) diff += 7;
+
+  const targetDate = new Date(today);
+  targetDate.setDate(today.getDate() + diff);
+
+  const year = targetDate.getFullYear();
+  const month = String(targetDate.getMonth() + 1).padStart(2, '0');
+  const day = String(targetDate.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 // Helper to find or automatically create a draft production batch for a given pickup date
 export async function findOrCreateBatchForSlot(pickupSlot: string): Promise<string> {
+  const targetIsoDate = getUpcomingIsoDateForDayName(pickupSlot);
   const allBatches = await prisma.batch.findMany();
   const matchingBatch = allBatches.find(b => {
     const bDateStr = b.date.toISOString().split('T')[0];
-    return bDateStr === pickupSlot;
+    return bDateStr === targetIsoDate;
   });
 
   if (matchingBatch) {
     return matchingBatch.id;
   }
 
-  const dateParts = pickupSlot.split('-');
+  const dateParts = targetIsoDate.split('-');
   let batchDate = new Date();
   if (dateParts.length === 3) {
     const year = parseInt(dateParts[0], 10);
@@ -371,6 +406,109 @@ router.put('/:id/status', authenticateToken, requireAdmin, async (req: Authentic
   } catch (error) {
     console.error('Error updating order status:', error);
     return res.status(500).json({ error: 'Internal server error or order not found' });
+  }
+});
+
+// 3.1 Bulk update order payment status (Admin only)
+router.put('/bulk-payment', authenticateToken, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  const { orderIds, isPaid, paymentMethod } = req.body;
+
+  if (!Array.isArray(orderIds) || orderIds.length === 0 || typeof isPaid !== 'boolean') {
+    return res.status(400).json({ error: 'orderIds array and boolean isPaid are required' });
+  }
+
+  try {
+    await (prisma.order as any).updateMany({
+      where: { id: { in: orderIds } },
+      data: {
+        isPaid,
+        paymentMethod: paymentMethod || (isPaid ? 'Cash' : null),
+      },
+    });
+
+    return res.json({
+      message: `Successfully updated payment status to ${isPaid ? 'Paid' : 'Unpaid'} for ${orderIds.length} order(s).`,
+      updatedCount: orderIds.length,
+    });
+  } catch (error) {
+    console.error('Error bulk updating payment status:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// 3.2 Mark entire production batch as paid (Admin only)
+router.put('/batch/:batchId/payment', authenticateToken, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  const { batchId } = req.params;
+  const { isPaid, paymentMethod } = req.body;
+
+  const targetIsPaid = typeof isPaid === 'boolean' ? isPaid : true;
+
+  try {
+    const batch = await prisma.batch.findUnique({
+      where: { id: batchId },
+      include: { orders: { select: { id: true } } }
+    });
+
+    const orderIdsFromBatch = (batch && (batch as any).orders) ? (batch as any).orders.map((o: any) => o.id) : [];
+
+    const updated = await (prisma.order as any).updateMany({
+      where: {
+        OR: [
+          { batchId: batchId },
+          { id: { in: orderIdsFromBatch } }
+        ]
+      },
+      data: {
+        isPaid: targetIsPaid,
+        paymentMethod: paymentMethod || (targetIsPaid ? 'Cash' : null),
+      },
+    });
+
+    return res.json({
+      message: `Successfully marked all ${updated.count} order(s) in batch as ${targetIsPaid ? 'Paid' : 'Unpaid'}.`,
+      updatedCount: updated.count,
+    });
+  } catch (error) {
+    console.error('Error updating batch payment:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// 3.2 Single order payment status toggle (Admin only)
+router.put('/:id/payment', authenticateToken, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  const { id } = req.params;
+  const { isPaid, paymentMethod } = req.body;
+
+  if (typeof isPaid !== 'boolean') {
+    return res.status(400).json({ error: 'Boolean isPaid is required' });
+  }
+
+  try {
+    const updatedOrder = await (prisma.order as any).update({
+      where: { id },
+      data: {
+        isPaid,
+        paymentMethod: paymentMethod !== undefined ? paymentMethod : (isPaid ? 'Cash' : null),
+      },
+      include: {
+        user: { select: { id: true, name: true, email: true, phone: true } },
+        items: {
+          include: {
+            productVariant: {
+              include: { product: true },
+            },
+          },
+        },
+      },
+    });
+
+    return res.json({
+      message: `Order payment status updated to ${isPaid ? 'Paid' : 'Unpaid'}`,
+      order: updatedOrder,
+    });
+  } catch (error) {
+    console.error('Error updating payment status:', error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 

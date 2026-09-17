@@ -86,4 +86,43 @@ router.put('/:id/role', authenticateToken, requireAdmin, async (req: Authenticat
   }
 });
 
+// Create internal customer (Admin only, e.g. "Raša" with optional phone/email)
+router.post('/internal', authenticateToken, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  const { name, phone, email } = req.body;
+
+  if (!name || typeof name !== 'string' || !name.trim()) {
+    return res.status(400).json({ error: 'Customer name is required' });
+  }
+
+  try {
+    const cleanName = name.trim();
+    const slug = cleanName.toLowerCase().replace(/[^a-z0-0]/g, '') || 'customer';
+    const finalEmail = (email && typeof email === 'string' && email.trim())
+      ? email.trim().toLowerCase()
+      : `${slug}-${Date.now().toString().slice(-6)}@bakery.local`;
+
+    // Check if email already exists
+    const existing = await prisma.user.findUnique({ where: { email: finalEmail } });
+    if (existing) {
+      return res.json({ message: 'Customer already exists', user: existing });
+    }
+
+    const newUser = await prisma.user.create({
+      data: {
+        name: cleanName,
+        email: finalEmail,
+        phone: phone || null,
+        status: 'APPROVED',
+        role: 'CUSTOMER',
+      },
+      select: { id: true, name: true, email: true, phone: true, status: true, role: true },
+    });
+
+    return res.status(201).json({ message: 'Internal customer created successfully', user: newUser });
+  } catch (error) {
+    console.error('Error creating internal customer:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
 export default router;

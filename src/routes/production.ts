@@ -289,6 +289,8 @@ router.get('/calculations', authenticateToken, requireAdmin, async (req: Authent
         extras: extrasList,
         floursBreakdown: floursBreakdownList,
         startersBreakdown: startersBreakdownList,
+        totalActiveOrders: ordersToProcess.length,
+        totalProductsCount: Object.values(productBreakdown).reduce((acc, p) => acc + p.quantity, 0),
       },
       productBreakdown: Object.values(productBreakdown),
       ordersCount: ordersToProcess.length,

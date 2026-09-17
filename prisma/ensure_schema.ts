@@ -10,6 +10,19 @@ async function main() {
     ALTER TABLE "OrderItem" ADD COLUMN IF NOT EXISTS "priceOverride" DOUBLE PRECISION;
   `);
 
+  // 2. Ensure nextOrderSkipped exists on StandingOrder
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE "StandingOrder" ADD COLUMN IF NOT EXISTS "nextOrderSkipped" BOOLEAN DEFAULT false;
+  `);
+
+  // 3. Ensure isPaid and paymentMethod exist on Order
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "isPaid" BOOLEAN DEFAULT false;
+  `);
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "paymentMethod" TEXT;
+  `);
+
   // 2. Test model queries
   const userCount = await prisma.user.count();
   const productCount = await prisma.product.count();

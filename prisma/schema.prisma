@@ -94,10 +94,12 @@ model Order {
   user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
   status     OrderStatus @default(PENDING)
   pickupSlot String?     // Saturday 09:00 - 10:30, Sunday 10:00 - 12:00 etc.
-  createdAt  DateTime    @default(now())
-  items      OrderItem[]
-  batchId    String?
-  batch      Batch?      @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  isPaid        Boolean     @default(false)
+  paymentMethod String?     // e.g. Cash, Revolut, Bank Transfer
+  createdAt     DateTime    @default(now())
+  items         OrderItem[]
+  batchId       String?
+  batch         Batch?      @relation(fields: [batchId], references: [id], onDelete: SetNull)
 }
 
 model OrderItem {
@@ -128,6 +130,7 @@ model StandingOrder {
   quantity         Int            @default(1)
   pickupSlot       String         // Repeating pickup slot chosen
   active           Boolean        @default(true)
+  nextOrderSkipped Boolean        @default(false)
   createdAt        DateTime       @default(now())
 }
 

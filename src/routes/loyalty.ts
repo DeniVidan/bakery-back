@@ -108,37 +108,53 @@ router.get('/status', authenticateToken, requireApproved, async (req: Authentica
 // GET /api/loyalty/admin - List all customer loyalty progresses (Admin only)
 router.get('/admin', authenticateToken, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    // Fetch all CUSTOMERs
+    // 1. Fetch all CUSTOMERs
     const customers = await prisma.user.findMany({
       where: { role: 'CUSTOMER' },
       select: { id: true, name: true, email: true, phone: true, createdAt: true }
     });
 
-    // Compile loyalty status for each customer
-    const results = await Promise.all(customers.map(async (customer) => {
-      const completedOrders = await prisma.order.findMany({
-        where: {
-          userId: customer.id,
-          status: 'COMPLETED'
-        },
-        include: {
-          items: {
-            include: {
-              productVariant: {
-                include: {
-                  product: true
-                }
-              }
-            }
-          }
-        }
-      });
+    if (customers.length === 0) {
+      return res.json([]);
+    }
 
+    const customerIds = customers.map(c => c.id);
+
+    // 2. Batch fetch all COMPLETED orders for all customers in ONE query
+    const allCompletedOrders = await prisma.order.findMany({
+      where: {
+        userId: { in: customerIds },
+        status: 'COMPLETED'
+      },
+      include: {
+        items: true
+      }
+    });
+
+    // 3. Batch fetch all loyalty settings in ONE query
+    const allSettings = await prisma.setting.findMany({
+      where: {
+        key: { startsWith: 'loyalty_' }
+      }
+    });
+
+    const settingsMap = new Map<string, string>();
+    allSettings.forEach(s => settingsMap.set(s.key, s.value));
+
+    // Map orders by customer ID
+    const customerOrdersMap = new Map<string, typeof allCompletedOrders>();
+    allCompletedOrders.forEach(ord => {
+      const existing = customerOrdersMap.get(ord.userId) || [];
+      existing.push(ord);
+      customerOrdersMap.set(ord.userId, existing);
+    });
+
+    // Compile loyalty status for each customer in memory
+    const results = customers.map((customer) => {
+      const completedOrders = customerOrdersMap.get(customer.id) || [];
       const manualKey = `loyalty_manual:${customer.id}`;
-      const manualSetting = await prisma.setting.findUnique({
-        where: { key: manualKey }
-      });
-      const manualItems = manualSetting ? parseInt(manualSetting.value, 10) : 0;
+      const manualSettingVal = settingsMap.get(manualKey);
+      const manualItems = manualSettingVal ? parseInt(manualSettingVal, 10) : 0;
 
       let totalItemsBought = manualItems;
       completedOrders.forEach(order => {
@@ -149,10 +165,8 @@ router.get('/admin', authenticateToken, requireAdmin, async (req: AuthenticatedR
 
       const freeEarned = Math.floor(totalItemsBought / 10);
       const redemptionKey = `loyalty_redeemed:${customer.id}`;
-      const redemptionSetting = await prisma.setting.findUnique({
-        where: { key: redemptionKey }
-      });
-      const freeRedeemed = redemptionSetting ? parseInt(redemptionSetting.value, 10) : 0;
+      const redemptionSettingVal = settingsMap.get(redemptionKey);
+      const freeRedeemed = redemptionSettingVal ? parseInt(redemptionSettingVal, 10) : 0;
       const freeRemaining = Math.max(0, freeEarned - freeRedeemed);
       const currentProgress = totalItemsBought % 10;
 
@@ -168,9 +182,9 @@ router.get('/admin', authenticateToken, requireAdmin, async (req: AuthenticatedR
         freeRemaining,
         currentProgress
       };
-    }));
+    });
 
-    return res.json({ customers: results });
+    return res.json(results);
   } catch (error) {
     console.error('Error fetching admin loyalty list:', error);
     return res.status(500).json({ error: 'Internal server error' });

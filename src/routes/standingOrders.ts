@@ -52,63 +52,124 @@ router.get('/', authenticateToken, requireApproved, async (req: AuthenticatedReq
 // 2. Subscribe to / Create a standing order (Approved Customers and Admins)
 router.post('/', authenticateToken, requireApproved, async (req: AuthenticatedRequest, res: Response) => {
   if (!req.user) return res.status(401).json({ error: 'Unauthorized' });
-  const { productVariantId, quantity, pickupSlot } = req.body;
+  const { userId, productVariantId, quantity, pickupSlot, active, nextOrderSkipped, items } = req.body;
 
-  if (!productVariantId || !pickupSlot || typeof quantity !== 'number' || quantity <= 0) {
-    return res.status(400).json({ error: 'productVariantId, quantity, and pickupSlot are required' });
+  // For Admins, require explicit target customer userId
+  let targetUserId = req.user.id;
+  if (req.user.role === 'ADMIN') {
+    if (!userId || typeof userId !== 'string') {
+      return res.status(400).json({ error: 'Target customer (userId) is required when assigning a subscription.' });
+    }
+    targetUserId = userId;
+  }
+
+  if (!pickupSlot || typeof pickupSlot !== 'string') {
+    return res.status(400).json({ error: 'pickupSlot is required' });
+  }
+
+  // Handle multi-item array payload
+  const itemList: Array<{ productVariantId: string; quantity: number }> = [];
+  if (Array.isArray(items) && items.length > 0) {
+    items.forEach((it: any) => {
+      if (it.productVariantId && typeof it.quantity === 'number' && it.quantity > 0) {
+        itemList.push({ productVariantId: it.productVariantId, quantity: it.quantity });
+      }
+    });
+  } else if (productVariantId && typeof quantity === 'number' && quantity > 0) {
+    itemList.push({ productVariantId, quantity });
+  }
+
+  if (itemList.length === 0) {
+    return res.status(400).json({ error: 'At least one valid product variant and quantity are required.' });
   }
 
   try {
-    // Check if variant exists
-    const variant = await prisma.productVariant.findUnique({
-      where: { id: productVariantId },
-    });
+    const createdOrUpdated = [];
 
-    if (!variant) {
-      return res.status(404).json({ error: 'Product variant not found' });
-    }
+    for (const item of itemList) {
+      const variant = await prisma.productVariant.findUnique({
+        where: { id: item.productVariantId },
+      });
 
-    // Check if standing order already exists for this variant/user
-    const existing = await prisma.standingOrder.findFirst({
-      where: {
-        userId: req.user.id,
-        productVariantId,
-      },
-    });
+      if (!variant) continue;
 
-    if (existing) {
-      // Update quantity and slot of existing subscription
-      const updated = await prisma.standingOrder.update({
-        where: { id: existing.id },
-        data: {
-          quantity,
-          pickupSlot,
-          active: true,
-        },
-        include: {
-          productVariant: { include: { product: true } },
+      const existing = await prisma.standingOrder.findFirst({
+        where: {
+          userId: targetUserId,
+          productVariantId: item.productVariantId,
         },
       });
-      return res.json({ message: 'Standing order updated successfully', standingOrder: updated });
+
+      if (existing) {
+        const updated = await prisma.standingOrder.update({
+          where: { id: existing.id },
+          data: {
+            quantity: item.quantity,
+            pickupSlot,
+            active: typeof active === 'boolean' ? active : true,
+            nextOrderSkipped: typeof nextOrderSkipped === 'boolean' ? nextOrderSkipped : false,
+          },
+          include: {
+            user: { select: { id: true, name: true, email: true, phone: true } },
+            productVariant: { include: { product: true } },
+          },
+        });
+        createdOrUpdated.push(updated);
+      } else {
+        const newStandingOrder = await prisma.standingOrder.create({
+          data: {
+            userId: targetUserId,
+            productVariantId: item.productVariantId,
+            quantity: item.quantity,
+            pickupSlot,
+            active: typeof active === 'boolean' ? active : true,
+            nextOrderSkipped: typeof nextOrderSkipped === 'boolean' ? nextOrderSkipped : false,
+          },
+          include: {
+            user: { select: { id: true, name: true, email: true, phone: true } },
+            productVariant: { include: { product: true } },
+          },
+        });
+        createdOrUpdated.push(newStandingOrder);
+      }
     }
 
-    // Create a new standing order
-    const newStandingOrder = await prisma.standingOrder.create({
-      data: {
-        userId: req.user.id,
-        productVariantId,
-        quantity,
-        pickupSlot,
-        active: true,
-      },
-      include: {
-        productVariant: { include: { product: true } },
-      },
-    });
+    // Auto-generate or sync an active order for this target batch date immediately
+    try {
+      const batchId = await findOrCreateBatchForSlot(pickupSlot);
+      if (batchId) {
+        const existingOrder = await prisma.order.findFirst({
+          where: {
+            userId: targetUserId,
+            batchId: batchId,
+          }
+        });
+
+        if (!existingOrder) {
+          await prisma.order.create({
+            data: {
+              userId: targetUserId,
+              pickupSlot,
+              batchId,
+              status: 'CONFIRMED',
+              items: {
+                create: itemList.map(it => ({
+                  productVariantId: it.productVariantId,
+                  quantity: it.quantity
+                }))
+              }
+            }
+          });
+        }
+      }
+    } catch (orderErr) {
+      console.error('Error auto-linking order to batch:', orderErr);
+    }
 
     return res.status(201).json({
-      message: 'Subscribed to standing order successfully',
-      standingOrder: newStandingOrder,
+      message: 'Standing order subscription processed successfully',
+      standingOrders: createdOrUpdated,
+      standingOrder: createdOrUpdated[0] || null,
     });
   } catch (error) {
     console.error('Error creating standing order:', error);
@@ -120,7 +181,7 @@ router.post('/', authenticateToken, requireApproved, async (req: AuthenticatedRe
 router.put('/:id', authenticateToken, requireApproved, async (req: AuthenticatedRequest, res: Response) => {
   if (!req.user) return res.status(401).json({ error: 'Unauthorized' });
   const { id } = req.params;
-  const { quantity, pickupSlot, active } = req.body;
+  const { quantity, pickupSlot, active, nextOrderSkipped } = req.body;
 
   try {
     const sub = await prisma.standingOrder.findUnique({ where: { id } });
@@ -137,11 +198,46 @@ router.put('/:id', authenticateToken, requireApproved, async (req: Authenticated
         quantity: typeof quantity === 'number' && quantity > 0 ? quantity : undefined,
         pickupSlot: pickupSlot || undefined,
         active: typeof active === 'boolean' ? active : undefined,
+        nextOrderSkipped: typeof nextOrderSkipped === 'boolean' ? nextOrderSkipped : undefined,
       },
       include: {
+        user: { select: { id: true, name: true, email: true, phone: true } },
         productVariant: { include: { product: true } },
       },
     });
+
+    // If pickup slot was changed, update any existing PENDING order for this week for the user
+    if (pickupSlot && pickupSlot !== sub.pickupSlot) {
+      const targetMonday = getMondayOfDate(new Date());
+      const nextMonday = new Date(targetMonday);
+      nextMonday.setDate(targetMonday.getDate() + 7);
+
+      const pendingOrder = await prisma.order.findFirst({
+        where: {
+          userId: sub.userId,
+          status: 'PENDING',
+          createdAt: {
+            gte: targetMonday,
+            lt: nextMonday,
+          },
+        },
+      });
+
+      if (pendingOrder) {
+        let newBatchId: string | null = await findOrCreateBatchForSlot(pickupSlot);
+        if (newBatchId) {
+          const assoc = await prisma.batch.findUnique({ where: { id: newBatchId } });
+          if (assoc && assoc.status === 'LOCKED') newBatchId = null;
+        }
+        await prisma.order.update({
+          where: { id: pendingOrder.id },
+          data: {
+            pickupSlot,
+            batchId: newBatchId,
+          },
+        });
+      }
+    }
 
     return res.json({ message: 'Standing order updated successfully', standingOrder: updated });
   } catch (error) {
@@ -200,36 +296,47 @@ export async function runSubscriptionOrderGeneration(): Promise<number> {
     },
   });
 
-  // Filter standing orders where their product is currently on the weekly menu
+  // Filter standing orders where product is on menu AND nextOrderSkipped is false
   const eligibleSubs = activeSubs.filter((sub) =>
-    activeProductIds.includes(sub.productVariant.productId)
+    activeProductIds.includes(sub.productVariant.productId) && !sub.nextOrderSkipped
   );
 
+  // Reset nextOrderSkipped flag for all standing orders where it was true so skip applies only once
+  await prisma.standingOrder.updateMany({
+    where: { active: true, nextOrderSkipped: true },
+    data: { nextOrderSkipped: false },
+  });
+
   if (eligibleSubs.length === 0) {
-    console.log('Subscription generator: No active standing orders matched the current weekly menu products.');
+    console.log('Subscription generator: No active non-skipped standing orders matched the current weekly menu products.');
     return 0;
   }
 
-  // Group subscriptions by userId
-  const subsByUser: Record<string, typeof eligibleSubs> = {};
+  // Group subscriptions by userId AND pickupSlot
+  const subsByUserAndSlot: Record<string, typeof eligibleSubs> = {};
   eligibleSubs.forEach((sub) => {
-    if (!subsByUser[sub.userId]) {
-      subsByUser[sub.userId] = [];
+    const key = `${sub.userId}___${sub.pickupSlot || 'DEFAULT'}`;
+    if (!subsByUserAndSlot[key]) {
+      subsByUserAndSlot[key] = [];
     }
-    subsByUser[sub.userId].push(sub);
+    subsByUserAndSlot[key].push(sub);
   });
 
   let generatedCount = 0;
 
-  // For each user, create a single PENDING order containing their subscribed items
-  for (const [userId, userSubs] of Object.entries(subsByUser)) {
-    // Avoid generating duplicate orders if the user already has a pending order for this week
+  // For each (user + pickupSlot) group, create a PENDING order containing their subscribed items
+  for (const [groupKey, userSubs] of Object.entries(subsByUserAndSlot)) {
+    const [userId, slot] = groupKey.split('___');
+    const actualSlot = slot === 'DEFAULT' ? userSubs[0].pickupSlot : slot;
+
+    // Avoid generating duplicate orders if the user already has a pending order for this slot this week
     const nextMonday = new Date(targetMonday);
     nextMonday.setDate(targetMonday.getDate() + 7);
 
     const existingPending = await prisma.order.findFirst({
       where: {
         userId,
+        pickupSlot: actualSlot,
         status: 'PENDING',
         createdAt: {
           gte: targetMonday,
@@ -239,12 +346,11 @@ export async function runSubscriptionOrderGeneration(): Promise<number> {
     });
 
     if (existingPending) {
-      // Skip user to prevent duplicates
+      // Skip group to prevent duplicates
       continue;
     }
 
-    const slot = userSubs[0].pickupSlot;
-    let batchId = slot ? await findOrCreateBatchForSlot(slot) : null;
+    let batchId = actualSlot ? await findOrCreateBatchForSlot(actualSlot) : null;
     if (batchId) {
       const associatedBatch = await prisma.batch.findUnique({ where: { id: batchId } });
       if (associatedBatch && associatedBatch.status === 'LOCKED') {
@@ -256,7 +362,7 @@ export async function runSubscriptionOrderGeneration(): Promise<number> {
       data: {
         userId,
         status: 'PENDING',
-        pickupSlot: slot,
+        pickupSlot: actualSlot,
         batchId: batchId,
         items: {
           create: userSubs.map((sub) => ({
