@@ -1,6 +1,7 @@
 import { Router, Response } from 'express';
 import prisma from '../prisma';
 import { authenticateToken, requireAdmin, AuthenticatedRequest } from '../middleware/auth';
+import bcrypt from 'bcryptjs';
 
 const router = Router();
 
@@ -86,7 +87,51 @@ router.put('/:id/role', authenticateToken, requireAdmin, async (req: Authenticat
   }
 });
 
-// Create internal customer (Admin only, e.g. "Raša" with optional phone/email)
+// Update an existing customer profile. Password is optional so admins can edit
+// identity details without changing login credentials.
+router.put('/:id/profile', authenticateToken, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  const { id } = req.params;
+  const { name, email, password } = req.body;
+
+  if (!name || typeof name !== 'string' || !name.trim()) {
+    return res.status(400).json({ error: 'Name is required' });
+  }
+  if (!email || typeof email !== 'string' || !email.trim()) {
+    return res.status(400).json({ error: 'Email is required' });
+  }
+  if (password !== undefined && password !== '' && (typeof password !== 'string' || password.length < 6)) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters' });
+  }
+
+  try {
+    const normalizedEmail = email.trim().toLowerCase();
+    const duplicate = await prisma.user.findFirst({
+      where: { email: normalizedEmail, NOT: { id } },
+      select: { id: true },
+    });
+    if (duplicate) return res.status(409).json({ error: 'That email is already assigned to another user' });
+
+    const data: { name: string; email: string; password?: string } = {
+      name: name.trim(),
+      email: normalizedEmail,
+    };
+    if (password) data.password = await bcrypt.hash(password, 10);
+
+    const updatedUser = await prisma.user.update({
+      where: { id },
+      data,
+      select: { id: true, name: true, email: true, phone: true, role: true, status: true, createdAt: true },
+    });
+
+    return res.json({ message: 'User profile updated successfully', user: updatedUser });
+  } catch (error) {
+    console.error('Error updating user profile:', error);
+    return res.status(500).json({ error: 'Internal server error or user not found' });
+  }
+});
+
+// Create internal customer (Admin only). The entered name is always authoritative;
+// no placeholder or random customer name is generated here.
 router.post('/internal', authenticateToken, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   const { name, phone, email } = req.body;
 

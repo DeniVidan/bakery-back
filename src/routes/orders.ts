@@ -366,25 +366,6 @@ router.put('/:id/status', authenticateToken, requireAdmin, async (req: Authentic
       return res.status(400).json({ error: 'Cannot modify the status of an order belonging to an active production batch.' });
     }
 
-    // 2. Strict State Machine validation: PENDING → CONFIRMED → IN_PRODUCTION → BAKED → COMPLETED
-    const currentStatus = existingOrder.status;
-    const allowedTransitions: Record<string, string[]> = {
-      'PENDING': ['CONFIRMED'],
-      'CONFIRMED': ['IN_PRODUCTION', 'PENDING'],
-      'IN_PRODUCTION': ['BAKED', 'CONFIRMED'],
-      'BAKED': ['COMPLETED', 'IN_PRODUCTION'],
-      'COMPLETED': ['BAKED']
-    };
-
-    if (currentStatus !== status) {
-      const validNextStates = allowedTransitions[currentStatus] || [];
-      if (!validNextStates.includes(status)) {
-        return res.status(400).json({
-          error: `Invalid status transition from ${currentStatus} to ${status}. Allowed order flow: PENDING → CONFIRMED → IN_PRODUCTION → BAKED → COMPLETED`
-        });
-      }
-    }
-
     const updatedOrder = await prisma.order.update({
       where: { id },
       data: { status },
@@ -439,7 +420,7 @@ router.put('/bulk-payment', authenticateToken, requireAdmin, async (req: Authent
 // 3.2 Mark entire production batch as paid (Admin only)
 router.put('/batch/:batchId/payment', authenticateToken, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   const { batchId } = req.params;
-  const { isPaid, paymentMethod } = req.body;
+  const { isPaid, paymentMethod, orderIds } = req.body;
 
   const targetIsPaid = typeof isPaid === 'boolean' ? isPaid : true;
 
@@ -450,14 +431,21 @@ router.put('/batch/:batchId/payment', authenticateToken, requireAdmin, async (re
     });
 
     const orderIdsFromBatch = (batch && (batch as any).orders) ? (batch as any).orders.map((o: any) => o.id) : [];
+    const clientProvidedIds = Array.isArray(orderIds) ? orderIds : [];
+    const allTargetOrderIds = Array.from(new Set([...orderIdsFromBatch, ...clientProvidedIds]));
+
+    const whereCondition: any = {
+      OR: [
+        { batchId: batchId }
+      ]
+    };
+
+    if (allTargetOrderIds.length > 0) {
+      whereCondition.OR.push({ id: { in: allTargetOrderIds } });
+    }
 
     const updated = await (prisma.order as any).updateMany({
-      where: {
-        OR: [
-          { batchId: batchId },
-          { id: { in: orderIdsFromBatch } }
-        ]
-      },
+      where: whereCondition,
       data: {
         isPaid: targetIsPaid,
         paymentMethod: paymentMethod || (targetIsPaid ? 'Cash' : null),
@@ -599,24 +587,6 @@ router.put('/:id', authenticateToken, requireAdmin, async (req: AuthenticatedReq
 
     if (status !== undefined) {
       if (['PENDING', 'CONFIRMED', 'IN_PRODUCTION', 'BAKED', 'COMPLETED'].includes(status)) {
-        // Enforce state transitions on detailed update
-        const currentStatus = existingOrder.status;
-        const allowedTransitions: Record<string, string[]> = {
-          'PENDING': ['CONFIRMED'],
-          'CONFIRMED': ['IN_PRODUCTION', 'PENDING'],
-          'IN_PRODUCTION': ['BAKED', 'CONFIRMED'],
-          'BAKED': ['COMPLETED', 'IN_PRODUCTION'],
-          'COMPLETED': ['BAKED']
-        };
-
-        if (currentStatus !== status) {
-          const validNextStates = allowedTransitions[currentStatus] || [];
-          if (!validNextStates.includes(status)) {
-            return res.status(400).json({
-              error: `Invalid status transition from ${currentStatus} to ${status}. Allowed order flow: PENDING → CONFIRMED → IN_PRODUCTION → BAKED → COMPLETED`
-            });
-          }
-        }
         updateData.status = status;
       } else {
         return res.status(400).json({ error: 'Invalid status value' });
