@@ -1,6 +1,7 @@
 import { Router, Response } from 'express';
 import prisma from '../prisma';
 import { authenticateToken, requireApproved, requireAdmin, AuthenticatedRequest } from '../middleware/auth';
+import { dateForPickupSlot, getCustomerAvailability, getMondayOfDate, localIsoDate } from '../schedule';
 
 const router = Router();
 
@@ -9,6 +10,9 @@ router.get('/', authenticateToken, requireApproved, async (req: AuthenticatedReq
   if (!req.user) return res.status(401).json({ error: 'Unauthorized' });
 
   try {
+    // Read-side catch-up keeps weekly subscriptions moving in cron-less deployments.
+    const { ensureSubscriptionOrdersGenerated } = await import('./standingOrders');
+    await ensureSubscriptionOrdersGenerated();
     let orders;
     if (req.user.role === 'ADMIN') {
       orders = await prisma.order.findMany({
@@ -55,21 +59,38 @@ router.get('/', authenticateToken, requireApproved, async (req: AuthenticatedReq
   }
 });
 
+router.get('/availability', authenticateToken, requireApproved, async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    return res.json(await getCustomerAvailability());
+  } catch (error) {
+    console.error('Error fetching baking availability:', error);
+    return res.status(500).json({ error: 'Unable to calculate the next baking date.' });
+  }
+});
+
 export function getUpcomingIsoDateForDayName(inputStr: string): string {
   if (!inputStr) return new Date().toISOString().split('T')[0];
 
   const isoMatch = inputStr.match(/\b\d{4}-\d{2}-\d{2}\b/);
   if (isoMatch) return isoMatch[0];
 
-  const firstWord = inputStr.trim().split(' ')[0];
+  // Extract cleaned first word (letters only)
+  const firstWord = inputStr.trim().split(' ')[0].replace(/[^a-zA-Zà-žČčĆćŠšĐđŽž]/g, '').toLowerCase();
+  
   const daysMap: Record<string, number> = {
-    Sunday: 0, sunday: 0,
-    Monday: 1, monday: 1,
-    Tuesday: 2, tuesday: 2,
-    Wednesday: 3, wednesday: 3,
-    Thursday: 4, thursday: 4,
-    Friday: 5, friday: 5,
-    Saturday: 6, saturday: 6,
+    // English
+    sunday: 0, monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6,
+    sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6,
+    // Serbian / Bosnian / Croatian
+    nedjelja: 0, nedelja: 0, ned: 0,
+    ponedjeljak: 1, ponedeljak: 1, pon: 1,
+    utorak: 2, uto: 2,
+    srijeda: 3, sreda: 3, sri: 3,
+    cetvrtak: 4, četvrtak: 4, cet: 4,
+    petak: 5, pet: 5,
+    subota: 6, sub: 6,
+    // Italian
+    domenica: 0, lunedi: 1, lunedì: 1, martedi: 2, martedì: 2, mercoledi: 3, mercoledì: 3, giovedi: 4, giovedì: 4, venerdi: 5, venerdì: 5, sabato: 6
   };
 
   const targetDay = daysMap[firstWord];
@@ -78,7 +99,17 @@ export function getUpcomingIsoDateForDayName(inputStr: string): string {
   const today = new Date();
   const currentDay = today.getDay();
   let diff = targetDay - currentDay;
-  if (diff < 0) diff += 7;
+
+  // If targetDay has already passed this week (diff < 0), schedule for next week (+7 days)
+  if (diff < 0) {
+    diff += 7;
+  } else if (diff === 0) {
+    // If target day is TODAY, but today is already midday/evening (or morning bake is past),
+    // schedule for NEXT week (+7 days)
+    if (today.getHours() >= 10) {
+      diff = 7;
+    }
+  }
 
   const targetDate = new Date(today);
   targetDate.setDate(today.getDate() + diff);
@@ -89,16 +120,23 @@ export function getUpcomingIsoDateForDayName(inputStr: string): string {
   return `${year}-${month}-${day}`;
 }
 
-// Helper to find or automatically create a draft production batch for a given pickup date
+// Helper to find or automatically create an open draft production batch for a given pickup date
 export async function findOrCreateBatchForSlot(pickupSlot: string): Promise<string> {
-  const targetIsoDate = getUpcomingIsoDateForDayName(pickupSlot);
+  const pickupDate = await dateForPickupSlot(pickupSlot);
+  if (!pickupDate) throw new Error('This pickup date is not enabled in the bakery schedule.');
+  const targetIsoDate = localIsoDate(pickupDate);
   const allBatches = await prisma.batch.findMany();
-  const matchingBatch = allBatches.find(b => {
+  
+  let matchingBatch = allBatches.find(b => {
     const bDateStr = b.date.toISOString().split('T')[0];
     return bDateStr === targetIsoDate;
   });
 
-  if (matchingBatch) {
+  if (matchingBatch && (matchingBatch.status !== 'DRAFT' || matchingBatch.ordersClosed)) {
+    throw new Error('This baking date is closed, locked, or already in production.');
+  }
+
+  if (matchingBatch && matchingBatch.status !== 'LOCKED') {
     return matchingBatch.id;
   }
 
@@ -140,6 +178,19 @@ router.post('/', authenticateToken, requireApproved, async (req: AuthenticatedRe
   }
 
   try {
+    let selectedAvailability: Awaited<ReturnType<typeof getCustomerAvailability>> | null = null;
+    if (req.user.role !== 'ADMIN' && pickupSlot) {
+      selectedAvailability = await getCustomerAvailability();
+      if (!selectedAvailability.slots.some(slot => slot.date === pickupSlot)) {
+        return res.status(400).json({
+          error: selectedAvailability.mode === 'OPEN_SLOTS'
+            ? 'Please choose one of the currently opened pickup dates.'
+            : 'The requested date is no longer the next schedulable baking.',
+          availability: selectedAvailability,
+        });
+      }
+    }
+
     // Lead-time cut-off validation for non-admin customers
     if (req.user.role !== 'ADMIN' && pickupSlot) {
       const leadTimeSetting = await prisma.setting.findUnique({
@@ -311,6 +362,7 @@ router.post('/', authenticateToken, requireApproved, async (req: AuthenticatedRe
       data: {
         userId: targetUserId,
         status: autoFinalStatus,
+        source: req.user.role === 'ADMIN' ? 'ADMIN' : 'CUSTOMER',
         pickupSlot: pickupSlot || null,
         batchId: batchId,
         items: {

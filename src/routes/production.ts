@@ -1,6 +1,7 @@
 import { Router, Response } from 'express';
 import prisma from '../prisma';
 import { authenticateToken, requireAdmin, AuthenticatedRequest } from '../middleware/auth';
+import { flattenRecipe } from '../recipe';
 
 const router = Router();
 
@@ -149,6 +150,7 @@ router.get('/calculations', authenticateToken, requireAdmin, async (req: Authent
         starter: number;
         extraIngredients: Record<string, number>;
         floursBreakdown: Record<string, number>;
+        components: Array<{ name: string; ingredients: Array<{ name: string; grams: number; type: string }> }>;
       }
     > = {};
 
@@ -168,31 +170,21 @@ router.get('/calculations', authenticateToken, requireAdmin, async (req: Authent
         }
 
         const scaledQty = qty * multiplier;
-        const flourWeightForThisItem = recipe.flour * scaledQty;
+        const flat = flattenRecipe(recipe);
+        const flourWeightForThisItem = flat.flour * scaledQty;
 
         // Add to main totals
-        totalFlour += recipe.flour * scaledQty;
-        totalWater += recipe.water * scaledQty;
-        totalSalt += recipe.salt * scaledQty;
-        totalStarter += recipe.starter * scaledQty;
-        const sName = (!recipe.starterName || recipe.starterName === 'default') ? 'Standard Sourdough Starter' : recipe.starterName;
-        startersMap[sName] = (startersMap[sName] || 0) + recipe.starter * scaledQty;
-
-        // Process flours breakdown
-        let floursBreakdown: any[] = [];
-        if (recipe.floursBreakdown) {
-          try {
-            floursBreakdown = typeof recipe.floursBreakdown === 'string'
-              ? JSON.parse(recipe.floursBreakdown)
-              : (recipe.floursBreakdown as any);
-          } catch (e) {
-            floursBreakdown = [];
-          }
+        totalFlour += flat.flour * scaledQty;
+        totalWater += flat.water * scaledQty;
+        totalSalt += flat.salt * scaledQty;
+        totalStarter += flat.starter * scaledQty;
+        for (const starter of flat.startersBreakdown) {
+          startersMap[starter.name] = (startersMap[starter.name] || 0) + starter.grams * scaledQty;
         }
 
-        if (Array.isArray(floursBreakdown) && floursBreakdown.length > 0) {
-          for (const fb of floursBreakdown) {
-            if (fb && fb.name && typeof fb.percentage === 'number') {
+        if (flat.floursBreakdown.length > 0) {
+          for (const fb of flat.floursBreakdown) {
+            if (fb.name) {
               const fbWeight = (fb.percentage / 100) * flourWeightForThisItem;
               floursBreakdownMap[fb.name] = (floursBreakdownMap[fb.name] || 0) + fbWeight;
             }
@@ -201,23 +193,9 @@ router.get('/calculations', authenticateToken, requireAdmin, async (req: Authent
           floursBreakdownMap['Bread Flour'] = (floursBreakdownMap['Bread Flour'] || 0) + flourWeightForThisItem;
         }
 
-        // Process extra ingredients
-        let extras: any[] = [];
-        if (recipe.extraIngredients) {
-          try {
-            extras = typeof recipe.extraIngredients === 'string' 
-              ? JSON.parse(recipe.extraIngredients) 
-              : (recipe.extraIngredients as any);
-          } catch (e) {
-            extras = [];
-          }
-        }
-
-        if (Array.isArray(extras)) {
-          for (const extra of extras) {
-            if (extra && extra.name && typeof extra.grams === 'number') {
-              extraIngredientsMap[extra.name] = (extraIngredientsMap[extra.name] || 0) + extra.grams * scaledQty;
-            }
+        for (const extra of flat.extraIngredients) {
+          if (extra.name) {
+            extraIngredientsMap[extra.name] = (extraIngredientsMap[extra.name] || 0) + extra.grams * scaledQty;
           }
         }
 
@@ -233,32 +211,45 @@ router.get('/calculations', authenticateToken, requireAdmin, async (req: Authent
             starter: 0,
             extraIngredients: {},
             floursBreakdown: {},
+            components: [],
           };
         }
 
         const pb = productBreakdown[variant.id];
         pb.quantity += qty;
-        pb.flour += recipe.flour * scaledQty;
-        pb.water += recipe.water * scaledQty;
-        pb.salt += recipe.salt * scaledQty;
-        pb.starter += recipe.starter * scaledQty;
+        pb.flour += flat.flour * scaledQty;
+        pb.water += flat.water * scaledQty;
+        pb.salt += flat.salt * scaledQty;
+        pb.starter += flat.starter * scaledQty;
+        for (const component of flat.components) {
+          let target = pb.components.find(existing => existing.name === component.name);
+          if (!target) {
+            target = { name: component.name, ingredients: [] };
+            pb.components.push(target);
+          }
+          for (const ingredient of component.ingredients) {
+            const existing = target.ingredients.find(entry =>
+              entry.name === ingredient.name && entry.type === ingredient.type);
+            const grams = ingredient.grams * scaledQty;
+            if (existing) existing.grams += grams;
+            else target.ingredients.push({ ...ingredient, grams });
+          }
+        }
 
-        if (Array.isArray(floursBreakdown) && floursBreakdown.length > 0) {
-          for (const fb of floursBreakdown) {
-            if (fb && fb.name && typeof fb.percentage === 'number') {
-              const fbWeight = (fb.percentage / 100) * (recipe.flour * scaledQty);
+        if (flat.floursBreakdown.length > 0) {
+          for (const fb of flat.floursBreakdown) {
+            if (fb.name) {
+              const fbWeight = (fb.percentage / 100) * (flat.flour * scaledQty);
               pb.floursBreakdown[fb.name] = (pb.floursBreakdown[fb.name] || 0) + fbWeight;
             }
           }
         } else {
-          pb.floursBreakdown['Bread Flour'] = (pb.floursBreakdown['Bread Flour'] || 0) + (recipe.flour * scaledQty);
+          pb.floursBreakdown['Bread Flour'] = (pb.floursBreakdown['Bread Flour'] || 0) + (flat.flour * scaledQty);
         }
 
-        if (Array.isArray(extras)) {
-          for (const extra of extras) {
-            if (extra && extra.name && typeof extra.grams === 'number') {
-              pb.extraIngredients[extra.name] = (pb.extraIngredients[extra.name] || 0) + extra.grams * scaledQty;
-            }
+        for (const extra of flat.extraIngredients) {
+          if (extra.name) {
+            pb.extraIngredients[extra.name] = (pb.extraIngredients[extra.name] || 0) + extra.grams * scaledQty;
           }
         }
       }
@@ -548,57 +539,30 @@ async function adjustPantryStockForBatch(batchId: string, action: 'deduct' | 're
         if (!recipe) continue;
 
         const qty = item.quantity;
-        saltGrams += (recipe.salt || 0) * qty;
+          const flat = flattenRecipe(recipe);
+          saltGrams += flat.salt * qty;
 
         // Accumulate required starters by name
-        const sName = (!recipe.starterName || recipe.starterName === 'default') ? 'Standard Sourdough Starter' : recipe.starterName;
-        const sGrams = (recipe.starter || 0) * qty;
-        startersMap[sName] = (startersMap[sName] || 0) + sGrams;
+          for (const starter of flat.startersBreakdown) {
+            startersMap[starter.name] = (startersMap[starter.name] || 0) + starter.grams * qty;
+          }
 
         // Total flour weight for this recipe variant
-        const flourWeight = (recipe.flour || 0) * qty;
+          const flourWeight = flat.flour * qty;
 
         // Flour breakdown
-        let floursBreakdown: any[] = [];
-        if (recipe.floursBreakdown) {
-          try {
-            floursBreakdown = typeof recipe.floursBreakdown === 'string'
-              ? JSON.parse(recipe.floursBreakdown)
-              : (recipe.floursBreakdown as any);
-          } catch (e) {
-            floursBreakdown = [];
-          }
-        }
-
-        if (Array.isArray(floursBreakdown) && floursBreakdown.length > 0) {
-          for (const fb of floursBreakdown) {
-            if (fb && fb.name && typeof fb.percentage === 'number') {
+          if (flat.floursBreakdown.length > 0) {
+            for (const fb of flat.floursBreakdown) {
               const fbWeight = (fb.percentage / 100) * flourWeight;
               floursMap[fb.name] = (floursMap[fb.name] || 0) + fbWeight;
-            }
           }
         } else {
           floursMap['Bread Flour'] = (floursMap['Bread Flour'] || 0) + flourWeight;
         }
 
         // Extras
-        let extras: any[] = [];
-        if (recipe.extraIngredients) {
-          try {
-            extras = typeof recipe.extraIngredients === 'string'
-              ? JSON.parse(recipe.extraIngredients)
-              : (recipe.extraIngredients as any);
-          } catch (e) {
-            extras = [];
-          }
-        }
-
-        if (Array.isArray(extras)) {
-          for (const extra of extras) {
-            if (extra && extra.name && typeof extra.grams === 'number') {
-              extrasMap[extra.name] = (extrasMap[extra.name] || 0) + extra.grams * qty;
-            }
-          }
+        for (const extra of flat.extraIngredients) {
+          extrasMap[extra.name] = (extrasMap[extra.name] || 0) + extra.grams * qty;
         }
       }
     }
@@ -1023,55 +987,35 @@ router.get('/forecast', authenticateToken, requireAdmin, async (req: Authenticat
       if (!recipe) return;
 
       const scale = quantity * multiplier;
-      totalFlour += (recipe.flour || 0) * scale;
-      totalWater += (recipe.water || 0) * scale;
-      totalSalt += (recipe.salt || 0) * scale;
-      totalStarter += (recipe.starter || 0) * scale;
+      const flat = flattenRecipe(recipe);
+      totalFlour += flat.flour * scale;
+      totalWater += flat.water * scale;
+      totalSalt += flat.salt * scale;
+      totalStarter += flat.starter * scale;
 
       // Extra Ingredients breakdown
-      if (recipe.extraIngredients) {
-        let extras: any[] = [];
-        try {
-          extras = typeof recipe.extraIngredients === 'string' 
-            ? JSON.parse(recipe.extraIngredients) 
-            : recipe.extraIngredients as any[];
-        } catch (e) {
-          extras = [];
+      flat.extraIngredients.forEach((ext) => {
+        if (ext.name && ext.grams) {
+          const name = ext.name.trim();
+          extraIngredientsMap[name] = (extraIngredientsMap[name] || 0) + ext.grams * scale;
         }
-        if (Array.isArray(extras)) {
-          extras.forEach((ext: any) => {
-            if (ext.name && ext.grams) {
-              const name = ext.name.trim();
-              extraIngredientsMap[name] = (extraIngredientsMap[name] || 0) + ext.grams * scale;
-            }
-          });
-        }
-      }
+      });
 
       // Flour types breakdown
-      if (recipe.floursBreakdown) {
-        let flours: any[] = [];
-        try {
-          flours = typeof recipe.floursBreakdown === 'string'
-            ? JSON.parse(recipe.floursBreakdown)
-            : recipe.floursBreakdown as any[];
-        } catch (e) {
-          flours = [];
-        }
-        if (Array.isArray(flours)) {
-          flours.forEach((fl: any) => {
-            if (fl.name && fl.percentage) {
-              const name = fl.name.trim();
-              const weight = (recipe.flour || 0) * (fl.percentage / 100) * scale;
-              floursBreakdownMap[name] = (floursBreakdownMap[name] || 0) + weight;
-            }
-          });
-        }
+      if (flat.floursBreakdown.length > 0) {
+        flat.floursBreakdown.forEach((fl) => {
+          if (fl.name && fl.percentage) {
+            const name = fl.name.trim();
+            const weight = flat.flour * (fl.percentage / 100) * scale;
+            floursBreakdownMap[name] = (floursBreakdownMap[name] || 0) + weight;
+          }
+        });
       } else {
-        // Fallback to "Manitoba" if no specific breakdown is set
         const defaultFlourName = 'Manitoba';
-        const weight = (recipe.flour || 0) * scale;
-        floursBreakdownMap[defaultFlourName] = (floursBreakdownMap[defaultFlourName] || 0) + weight;
+        const weight = flat.flour * scale;
+        if (weight > 0) {
+          floursBreakdownMap[defaultFlourName] = (floursBreakdownMap[defaultFlourName] || 0) + weight;
+        }
       }
     });
 

@@ -1,6 +1,7 @@
 import { Router, Response } from 'express';
 import prisma from '../prisma';
 import { authenticateToken, requireAdmin, AuthenticatedRequest } from '../middleware/auth';
+import { recipeCreateData } from '../recipe';
 
 const router = Router();
 
@@ -44,15 +45,7 @@ router.post('/', authenticateToken, requireAdmin, async (req: AuthenticatedReque
             price: parseFloat(v.price) || 0.0,
             recipe: v.recipe
               ? {
-                  create: {
-                    flour: parseFloat(v.recipe.flour) || 0,
-                    water: parseFloat(v.recipe.water) || 0,
-                    salt: parseFloat(v.recipe.salt) || 0,
-                    starter: parseFloat(v.recipe.starter) || 0,
-                    starterName: v.recipe.starterName || "default",
-                    extraIngredients: v.recipe.extraIngredients || [],
-                    floursBreakdown: v.recipe.floursBreakdown || [],
-                  },
+                  create: recipeCreateData(v.recipe),
                 }
               : undefined,
           })),
@@ -70,6 +63,9 @@ router.post('/', authenticateToken, requireAdmin, async (req: AuthenticatedReque
     return res.status(201).json({ message: 'Product created successfully', product });
   } catch (error) {
     console.error('Error creating product:', error);
+    if (error instanceof Error && error.message.includes('component')) {
+      return res.status(400).json({ error: error.message });
+    }
     return res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -122,26 +118,13 @@ router.put('/:id', authenticateToken, requireAdmin, async (req: AuthenticatedReq
 
           // Sync recipe
           if (v.recipe) {
+            const recipeData = recipeCreateData(v.recipe);
             await prisma.recipe.upsert({
               where: { variantId: v.id },
-              update: {
-                flour: parseFloat(v.recipe.flour) || 0,
-                water: parseFloat(v.recipe.water) || 0,
-                salt: parseFloat(v.recipe.salt) || 0,
-                starter: parseFloat(v.recipe.starter) || 0,
-                starterName: v.recipe.starterName || "default",
-                extraIngredients: v.recipe.extraIngredients || [],
-                floursBreakdown: v.recipe.floursBreakdown || [],
-              },
+              update: recipeData,
               create: {
                 variantId: v.id,
-                flour: parseFloat(v.recipe.flour) || 0,
-                water: parseFloat(v.recipe.water) || 0,
-                salt: parseFloat(v.recipe.salt) || 0,
-                starter: parseFloat(v.recipe.starter) || 0,
-                starterName: v.recipe.starterName || "default",
-                extraIngredients: v.recipe.extraIngredients || [],
-                floursBreakdown: v.recipe.floursBreakdown || [],
+                ...recipeData,
               },
             });
           }
@@ -154,15 +137,7 @@ router.put('/:id', authenticateToken, requireAdmin, async (req: AuthenticatedReq
               price: parseFloat(v.price) || 0.0,
               recipe: v.recipe
                 ? {
-                    create: {
-                      flour: parseFloat(v.recipe.flour) || 0,
-                      water: parseFloat(v.recipe.water) || 0,
-                      salt: parseFloat(v.recipe.salt) || 0,
-                      starter: parseFloat(v.recipe.starter) || 0,
-                      starterName: v.recipe.starterName || "default",
-                      extraIngredients: v.recipe.extraIngredients || [],
-                      floursBreakdown: v.recipe.floursBreakdown || [],
-                    },
+                    create: recipeCreateData(v.recipe),
                   }
                 : undefined,
             },
@@ -185,6 +160,9 @@ router.put('/:id', authenticateToken, requireAdmin, async (req: AuthenticatedReq
     return res.json({ message: 'Product updated successfully', product: finalProduct });
   } catch (error) {
     console.error('Error updating product:', error);
+    if (error instanceof Error && error.message.includes('component')) {
+      return res.status(400).json({ error: error.message });
+    }
     return res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -207,35 +185,24 @@ router.delete('/:id', authenticateToken, requireAdmin, async (req: Authenticated
 // 5. Update Recipe for a Variant Directly (Admin only)
 router.put('/variants/:variantId/recipe', authenticateToken, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   const { variantId } = req.params;
-  const { flour, water, salt, starter, starterName, extraIngredients, floursBreakdown } = req.body;
 
   try {
+    const recipeData = recipeCreateData(req.body);
     const updatedRecipe = await prisma.recipe.upsert({
       where: { variantId },
-      update: {
-        flour: parseFloat(flour) || 0,
-        water: parseFloat(water) || 0,
-        salt: parseFloat(salt) || 0,
-        starter: parseFloat(starter) || 0,
-        starterName: starterName || "default",
-        extraIngredients: extraIngredients || [],
-        floursBreakdown: floursBreakdown || [],
-      },
+      update: recipeData,
       create: {
         variantId,
-        flour: parseFloat(flour) || 0,
-        water: parseFloat(water) || 0,
-        salt: parseFloat(salt) || 0,
-        starter: parseFloat(starter) || 0,
-        starterName: starterName || "default",
-        extraIngredients: extraIngredients || [],
-        floursBreakdown: floursBreakdown || [],
+        ...recipeData,
       },
     });
 
     return res.json({ message: 'Recipe updated successfully', recipe: updatedRecipe });
   } catch (error) {
     console.error('Error updating recipe:', error);
+    if (error instanceof Error && error.message.includes('component')) {
+      return res.status(400).json({ error: error.message });
+    }
     return res.status(500).json({ error: 'Internal server error' });
   }
 });

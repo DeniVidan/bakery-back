@@ -1,6 +1,8 @@
 import { Router, Response } from 'express';
 import prisma from '../prisma';
 import { authenticateToken, requireAdmin, requireApproved, AuthenticatedRequest } from '../middleware/auth';
+import { ensureSubscriptionOrdersGenerated } from './standingOrders';
+import { getCustomerAvailability } from '../schedule';
 
 const router = Router();
 
@@ -20,6 +22,7 @@ router.get('/current', authenticateToken, requireApproved, async (req: Authentic
   const targetMonday = getMondayOfDate(date as string);
 
   try {
+    await ensureSubscriptionOrdersGenerated();
     const menu = await prisma.weeklyMenu.findUnique({
       where: { weekStartDate: targetMonday },
       include: {
@@ -43,6 +46,7 @@ router.get('/current', authenticateToken, requireApproved, async (req: Authentic
       return res.json({
         weekStartDate: targetMonday,
         products: [],
+        availability: await getCustomerAvailability(),
         message: 'No weekly menu has been published yet for this week.',
       });
     }
@@ -56,6 +60,7 @@ router.get('/current', authenticateToken, requireApproved, async (req: Authentic
       id: menu.id,
       weekStartDate: menu.weekStartDate,
       products: activeProducts,
+      availability: await getCustomerAvailability(),
     });
   } catch (error) {
     console.error('Error fetching current menu:', error);

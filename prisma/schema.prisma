@@ -70,6 +70,7 @@ model Recipe {
   starterName      String?        @default("default")
   extraIngredients Json?          // Array of { name: string, grams: number }
   floursBreakdown  Json?          // Array of { name: string, percentage: number }
+  components       Json?          // Optional named sections: [{ name, starterName?, ingredients: [{ name, grams, type }] }]
 }
 
 model WeeklyMenu {
@@ -100,6 +101,10 @@ model Order {
   items         OrderItem[]
   batchId       String?
   batch         Batch?      @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  source        String      @default("CUSTOMER") // CUSTOMER, ADMIN, SUBSCRIPTION
+  subscriptionWeekStart DateTime?
+
+  @@unique([userId, subscriptionWeekStart])
 }
 
 model OrderItem {
@@ -131,6 +136,7 @@ model StandingOrder {
   pickupSlot       String         // Repeating pickup slot chosen
   active           Boolean        @default(true)
   nextOrderSkipped Boolean        @default(false)
+  lastSkippedWeekStart DateTime?
   createdAt        DateTime       @default(now())
 }
 

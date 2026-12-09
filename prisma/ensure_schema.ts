@@ -22,6 +22,9 @@ async function main() {
   await prisma.$executeRawUnsafe(`
     ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "paymentMethod" TEXT;
   `);
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE "Recipe" ADD COLUMN IF NOT EXISTS "components" JSONB;
+  `);
 
   // 2. Test model queries
   const userCount = await prisma.user.count();
