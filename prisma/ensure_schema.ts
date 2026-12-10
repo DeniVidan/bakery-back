@@ -25,6 +25,19 @@ async function main() {
   await prisma.$executeRawUnsafe(`
     ALTER TABLE "Recipe" ADD COLUMN IF NOT EXISTS "components" JSONB;
   `);
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "source" TEXT NOT NULL DEFAULT 'CUSTOMER';
+  `);
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "subscriptionWeekStart" TIMESTAMP(3);
+  `);
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE "StandingOrder" ADD COLUMN IF NOT EXISTS "lastSkippedWeekStart" TIMESTAMP(3);
+  `);
+  await prisma.$executeRawUnsafe(`
+    CREATE UNIQUE INDEX IF NOT EXISTS "Order_userId_subscriptionWeekStart_key"
+    ON "Order"("userId", "subscriptionWeekStart");
+  `);
 
   // 2. Test model queries
   const userCount = await prisma.user.count();
@@ -65,5 +78,6 @@ async function main() {
 main()
   .catch((err) => {
     console.error('Error verifying database:', err);
+    process.exitCode = 1;
   })
   .finally(() => prisma.$disconnect());

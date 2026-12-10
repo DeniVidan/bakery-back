@@ -10,6 +10,7 @@
     "test:scheduling": "ts-node --transpile-only src/schedule.test.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
+    "prisma:repair": "ts-node prisma/ensure_schema.ts",
     "prisma:seed": "ts-node prisma/seed.ts"
   },
   "dependencies": {
