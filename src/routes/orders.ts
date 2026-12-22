@@ -480,6 +480,35 @@ router.put('/bulk-payment', authenticateToken, requireAdmin, async (req: Authent
 });
 
 // 3.2 Mark entire production batch as paid (Admin only)
+// 3.1 Bulk orders payment status toggle (Admin only)
+router.put('/bulk-payment', authenticateToken, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  const { orderIds, isPaid, paymentMethod } = req.body;
+
+  if (!Array.isArray(orderIds) || orderIds.length === 0) {
+    return res.status(400).json({ error: 'Order IDs array is required' });
+  }
+
+  const targetIsPaid = typeof isPaid === 'boolean' ? isPaid : true;
+
+  try {
+    const updated = await (prisma.order as any).updateMany({
+      where: { id: { in: orderIds } },
+      data: {
+        isPaid: targetIsPaid,
+        paymentMethod: paymentMethod || (targetIsPaid ? 'Cash' : null),
+      },
+    });
+
+    return res.json({
+      message: `Successfully marked ${updated.count} order(s) as ${targetIsPaid ? 'Paid' : 'Unpaid'}.`,
+      updatedCount: updated.count,
+    });
+  } catch (error) {
+    console.error('Error in bulk payment update:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
 router.put('/batch/:batchId/payment', authenticateToken, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   const { batchId } = req.params;
   const { isPaid, paymentMethod, orderIds } = req.body;
