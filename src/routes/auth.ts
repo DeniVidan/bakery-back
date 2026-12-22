@@ -1,15 +1,45 @@
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import prisma from '../prisma';
+import prisma, { getSuspensionState, runWithoutBakery } from '../prisma';
 import { authenticateToken, AuthenticatedRequest } from '../middleware/auth';
 
 const router = Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-bakery-key-change-me-in-production';
 
 // Helper to generate JWT
-const generateToken = (userId: string, email: string) => {
-  return jwt.sign({ id: userId, email }, JWT_SECRET, { expiresIn: '7d' });
+const generateToken = (user: { id: string; email: string; bakeryId: string }) => {
+  return jwt.sign({ id: user.id, email: user.email, bakeryId: user.bakeryId }, JWT_SECRET, { expiresIn: '7d' });
+};
+const authUserSelect = {
+  id: true, name: true, email: true, password: true, phone: true, role: true,
+  status: true, bakeryId: true, isPlatformOwner: true, createdAt: true,
+};
+const isCanonicalPlatformOwner = (user: { email: string; role: string; isPlatformOwner: boolean }) =>
+  user.isPlatformOwner && user.email.toLowerCase() === 'admin@bakery.com' && user.role === 'ADMIN';
+const isAccountAvailable = (user: { role: string; status: string }, userSuspended: boolean) =>
+  !userSuspended && (user.role !== 'ADMIN' || user.status === 'APPROVED');
+
+const getDefaultBakery = async () => {
+  const configuredId = process.env.DEFAULT_BAKERY_ID;
+  if (configuredId) {
+    const configured = await prisma.bakery.findUnique({
+      where: { id: configuredId },
+      select: { id: true, name: true, code: true },
+    });
+    if (configured) {
+      const state = await getSuspensionState('no-user', configured.id);
+      if (!state.bakerySuspended) return configured;
+    }
+  }
+  const candidates = await prisma.bakery.findMany({
+    select: { id: true, name: true, code: true }, orderBy: { createdAt: 'asc' },
+  });
+  for (const candidate of candidates) {
+    const state = await getSuspensionState('no-user', candidate.id);
+    if (!state.bakerySuspended) return candidate;
+  }
+  return null;
 };
 
 // 1. Email/Password Signup
@@ -28,9 +58,8 @@ router.post('/register', async (req: Request, res: Response) => {
 
     const hashedPassword = await bcrypt.hash(password, 10);
 
-    // First user is automatically approved and given ADMIN role
-    const usersCount = await prisma.user.count();
-    const isFirstUser = usersCount === 0;
+    const defaultBakery = await getDefaultBakery();
+    if (!defaultBakery) return res.status(503).json({ error: 'The bakery service has not been provisioned yet' });
 
     const newUser = await prisma.user.create({
       data: {
@@ -38,12 +67,14 @@ router.post('/register', async (req: Request, res: Response) => {
         email: email.toLowerCase(),
         password: hashedPassword,
         phone: phone || null,
-        role: isFirstUser ? 'ADMIN' : 'CUSTOMER',
-        status: isFirstUser ? 'APPROVED' : 'PENDING',
+        bakeryId: defaultBakery.id,
+        role: 'CUSTOMER',
+        status: 'PENDING',
       },
+      select: authUserSelect,
     });
 
-    const token = generateToken(newUser.id, newUser.email);
+    const token = generateToken(newUser);
 
     return res.status(201).json({
       message: 'Registration successful',
@@ -55,6 +86,8 @@ router.post('/register', async (req: Request, res: Response) => {
         phone: newUser.phone,
         role: newUser.role,
         status: newUser.status,
+        bakeryId: newUser.bakeryId,
+        isPlatformOwner: isCanonicalPlatformOwner(newUser),
       },
     });
   } catch (error) {
@@ -72,7 +105,10 @@ router.post('/login', async (req: Request, res: Response) => {
   }
 
   try {
-    const user = await prisma.user.findUnique({ where: { email: email.toLowerCase() } });
+    const user = await prisma.user.findUnique({
+      where: { email: email.toLowerCase() },
+      select: authUserSelect,
+    });
     if (!user || !user.password) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
@@ -81,8 +117,12 @@ router.post('/login', async (req: Request, res: Response) => {
     if (!isMatch) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
+    const security = await getSuspensionState(user.id, user.bakeryId);
+    if (!isAccountAvailable(user, security.userSuspended) || security.bakerySuspended) {
+      return res.status(403).json({ error: 'This account or bakery workspace has been suspended' });
+    }
 
-    const token = generateToken(user.id, user.email);
+    const token = generateToken(user);
 
     return res.json({
       message: 'Login successful',
@@ -94,11 +134,16 @@ router.post('/login', async (req: Request, res: Response) => {
         phone: user.phone,
         role: user.role,
         status: user.status,
+        bakeryId: user.bakeryId,
+        isPlatformOwner: isCanonicalPlatformOwner(user),
       },
     });
   } catch (error) {
     console.error('Error during login:', error);
-    return res.status(500).json({ error: 'Internal server error' });
+    return res.status(503).json({
+      error: 'Authentication database is unavailable or its schema migration is pending',
+      migrationRequired: /does not exist|42703/i.test(String(error)),
+    });
   }
 });
 
@@ -112,23 +157,32 @@ router.post('/google', async (req: Request, res: Response) => {
 
   try {
     // Check if user exists
-    let user = await prisma.user.findUnique({ where: { email: email.toLowerCase() } });
+    let user = await prisma.user.findUnique({
+      where: { email: email.toLowerCase() },
+      select: authUserSelect,
+    });
 
     if (!user) {
-      const usersCount = await prisma.user.count();
-      const isFirstUser = usersCount === 0;
+      const defaultBakery = await getDefaultBakery();
+      if (!defaultBakery) return res.status(503).json({ error: 'The bakery service has not been provisioned yet' });
 
       user = await prisma.user.create({
         data: {
           name,
           email: email.toLowerCase(),
-          role: isFirstUser ? 'ADMIN' : 'CUSTOMER',
-          status: isFirstUser ? 'APPROVED' : 'PENDING',
+          bakeryId: defaultBakery.id,
+          role: 'CUSTOMER',
+          status: 'PENDING',
         },
+        select: authUserSelect,
       });
     }
+    const security = await getSuspensionState(user.id, user.bakeryId);
+    if (!isAccountAvailable(user, security.userSuspended) || security.bakerySuspended) {
+      return res.status(403).json({ error: 'This account or bakery workspace has been suspended' });
+    }
 
-    const token = generateToken(user.id, user.email);
+    const token = generateToken(user);
 
     return res.json({
       message: 'Google login successful',
@@ -140,6 +194,8 @@ router.post('/google', async (req: Request, res: Response) => {
         phone: user.phone,
         role: user.role,
         status: user.status,
+        bakeryId: user.bakeryId,
+        isPlatformOwner: isCanonicalPlatformOwner(user),
       },
     });
   } catch (error) {
@@ -163,6 +219,9 @@ router.get('/me', authenticateToken, async (req: AuthenticatedRequest, res: Resp
         role: true,
         status: true,
         createdAt: true
+        ,isPlatformOwner: true,
+        bakeryId: true,
+        bakery: { select: { id: true, name: true, code: true } }
       }
     });
 
@@ -170,9 +229,29 @@ router.get('/me', authenticateToken, async (req: AuthenticatedRequest, res: Resp
       return res.status(404).json({ error: 'User not found' });
     }
 
-    return res.json({ user });
+    const activeBakery = req.user.activeBakeryId === user.bakeryId
+      ? user.bakery
+      : await runWithoutBakery(() => prisma.bakery.findUnique({
+          where: { id: req.user!.activeBakeryId },
+          select: { id: true, name: true, code: true },
+        }));
+    const security = await getSuspensionState(user.id, req.user.activeBakeryId);
+    return res.json({
+      user: {
+        ...user,
+        isPlatformOwner: isCanonicalPlatformOwner(user),
+        bakery: activeBakery,
+        homeBakeryId: user.bakeryId,
+        suspendedAt: security.schemaReady && security.userSuspended ? true : null,
+      },
+      suspensionChecksActive: security.schemaReady,
+    });
   } catch (error) {
-    return res.status(500).json({ error: 'Internal server error' });
+    console.error('Error loading authenticated profile:', error);
+    return res.status(503).json({
+      error: 'Authentication database is unavailable or its schema migration is pending',
+      migrationRequired: /does not exist|42703/i.test(String(error)),
+    });
   }
 });
 
@@ -196,10 +275,15 @@ router.put('/profile', authenticateToken, async (req: AuthenticatedRequest, res:
         role: true,
         status: true,
         createdAt: true,
+        bakeryId: true,
+        isPlatformOwner: true,
       },
     });
 
-    return res.json({ message: 'Profile updated successfully', user: updatedUser });
+    return res.json({
+      message: 'Profile updated successfully',
+      user: { ...updatedUser, isPlatformOwner: isCanonicalPlatformOwner(updatedUser) },
+    });
   } catch (error) {
     console.error('Error updating profile:', error);
     return res.status(500).json({ error: 'Internal server error' });

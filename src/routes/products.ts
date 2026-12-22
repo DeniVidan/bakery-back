@@ -107,6 +107,9 @@ router.put('/:id', authenticateToken, requireAdmin, async (req: AuthenticatedReq
       // 2. Add or update incoming variants
       for (const v of variants) {
         if (v.id) {
+          if (!existingIds.includes(v.id)) {
+            return res.status(404).json({ error: 'Variant not found in this bakery' });
+          }
           // Update existing variant
           await prisma.productVariant.update({
             where: { id: v.id },
@@ -187,6 +190,11 @@ router.put('/variants/:variantId/recipe', authenticateToken, requireAdmin, async
   const { variantId } = req.params;
 
   try {
+    const variant = await prisma.productVariant.findFirst({
+      where: { id: variantId, product: { bakeryId: req.user!.bakeryId } },
+      select: { id: true },
+    });
+    if (!variant) return res.status(404).json({ error: 'Variant not found in this bakery' });
     const recipeData = recipeCreateData(req.body);
     const updatedRecipe = await prisma.recipe.upsert({
       where: { variantId },

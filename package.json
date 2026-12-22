@@ -8,6 +8,7 @@
     "start": "node dist/index.js",
     "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
     "test:scheduling": "ts-node --transpile-only src/schedule.test.ts",
+    "test:tenancy": "ts-node --transpile-only src/tenant-isolation.test.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:repair": "ts-node prisma/ensure_schema.ts",

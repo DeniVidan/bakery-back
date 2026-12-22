@@ -4,6 +4,65 @@ const prisma = new PrismaClient();
 
 async function main() {
   console.log('Checking database table counts & columns...');
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "Bakery" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "name" TEXT NOT NULL,
+      "code" TEXT NOT NULL,
+      "ownerId" TEXT,
+      "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+  await prisma.$executeRawUnsafe(`CREATE UNIQUE INDEX IF NOT EXISTS "Bakery_code_key" ON "Bakery"("code");`);
+  await prisma.$executeRawUnsafe(`CREATE UNIQUE INDEX IF NOT EXISTS "Bakery_ownerId_key" ON "Bakery"("ownerId");`);
+  await prisma.$executeRawUnsafe(`
+    INSERT INTO "Bakery" ("id", "name", "code")
+    VALUES ('default-bakery', 'La Petite Farine', 'default')
+    ON CONFLICT ("id") DO NOTHING;
+  `);
+  for (const table of ['User', 'Product', 'WeeklyMenu', 'Order', 'Batch', 'StandingOrder', 'Setting']) {
+    await prisma.$executeRawUnsafe(`ALTER TABLE "${table}" ADD COLUMN IF NOT EXISTS "bakeryId" TEXT;`);
+    await prisma.$executeRawUnsafe(`UPDATE "${table}" SET "bakeryId" = 'default-bakery' WHERE "bakeryId" IS NULL;`);
+  }
+  await prisma.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "isPlatformOwner" BOOLEAN NOT NULL DEFAULT false;`);
+  await prisma.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "suspendedAt" TIMESTAMP(3);`);
+  await prisma.$executeRawUnsafe(`ALTER TABLE "Bakery" ADD COLUMN IF NOT EXISTS "suspendedAt" TIMESTAMP(3);`);
+  await prisma.$executeRawUnsafe(`
+    UPDATE "User" SET "isPlatformOwner" = false
+    WHERE LOWER("email") <> 'admin@bakery.com';
+  `);
+  await prisma.$executeRawUnsafe(`
+    UPDATE "User"
+    SET "isPlatformOwner" = true, "role" = 'ADMIN', "status" = 'APPROVED',
+        "suspendedAt" = NULL, "bakeryId" = 'default-bakery'
+    WHERE LOWER("email") = 'admin@bakery.com';
+  `);
+  await prisma.$executeRawUnsafe(`
+    UPDATE "User" SET "isPlatformOwner" = true
+    WHERE LOWER("email") = (SELECT LOWER("email") FROM "User" WHERE "role" = 'ADMIN' ORDER BY "createdAt", "id" LIMIT 1)
+      AND NOT EXISTS (SELECT 1 FROM "User" WHERE LOWER("email") = 'admin@bakery.com')
+      AND NOT EXISTS (SELECT 1 FROM "User" WHERE "isPlatformOwner" = true);
+  `);
+  await prisma.$executeRawUnsafe(`
+    UPDATE "Bakery" SET "ownerId" = NULL
+    WHERE "id" <> 'default-bakery'
+      AND "ownerId" = (SELECT "id" FROM "User" WHERE LOWER("email") = 'admin@bakery.com' LIMIT 1);
+  `);
+  await prisma.$executeRawUnsafe(`
+    UPDATE "Bakery" SET "ownerId" = (
+      SELECT "id" FROM "User"
+      WHERE LOWER("email") = 'admin@bakery.com'
+      LIMIT 1
+    )
+    WHERE "id" = 'default-bakery'
+      AND EXISTS (SELECT 1 FROM "User" WHERE LOWER("email") = 'admin@bakery.com');
+  `);
+  await prisma.$executeRawUnsafe(`
+    UPDATE "Bakery" SET "ownerId" = (SELECT "id" FROM "User" WHERE "isPlatformOwner" = true LIMIT 1)
+    WHERE "id" = 'default-bakery' AND "ownerId" IS NULL
+      AND NOT EXISTS (SELECT 1 FROM "User" WHERE LOWER("email") = 'admin@bakery.com');
+  `);
   
   // 1. Ensure priceOverride exists
   await prisma.$executeRawUnsafe(`

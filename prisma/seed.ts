@@ -27,6 +27,12 @@ async function main() {
   await prisma.product.deleteMany({});
   await prisma.user.deleteMany({});
 
+  const bakery = await prisma.bakery.upsert({
+    where: { id: 'default-bakery' },
+    update: { ownerId: null },
+    create: { id: 'default-bakery', name: 'Sourdough Rovinj', code: 'default' },
+  });
+
   // 2. Create Users
   const adminPassword = await bcrypt.hash('admin123', 10);
   const customerPassword = await bcrypt.hash('customer123', 10);
@@ -40,8 +46,11 @@ async function main() {
       role: 'ADMIN',
       status: 'APPROVED',
       phone: '+33612345678',
+      bakeryId: bakery.id,
+      isPlatformOwner: true,
     },
   });
+  await prisma.bakery.update({ where: { id: bakery.id }, data: { ownerId: admin.id } });
 
   const approvedCustomer = await prisma.user.create({
     data: {
@@ -51,6 +60,7 @@ async function main() {
       role: 'CUSTOMER',
       status: 'APPROVED',
       phone: '+385994460717',
+      bakeryId: bakery.id,
     },
   });
 
@@ -62,6 +72,7 @@ async function main() {
       role: 'CUSTOMER',
       status: 'PENDING',
       phone: '+33699999999',
+      bakeryId: bakery.id,
     },
   });
 

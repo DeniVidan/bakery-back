@@ -1,5 +1,5 @@
 import { Router, Response } from 'express';
-import prisma from '../prisma';
+import prisma, { weeklyMenuWhere } from '../prisma';
 import { authenticateToken, requireAdmin, requireApproved, AuthenticatedRequest } from '../middleware/auth';
 import { ensureSubscriptionOrdersGenerated } from './standingOrders';
 import { getCustomerAvailability } from '../schedule';
@@ -24,7 +24,7 @@ router.get('/current', authenticateToken, requireApproved, async (req: Authentic
   try {
     await ensureSubscriptionOrdersGenerated();
     const menu = await prisma.weeklyMenu.findUnique({
-      where: { weekStartDate: targetMonday },
+      where: weeklyMenuWhere(targetMonday),
       include: {
         products: {
           include: {
@@ -100,9 +100,16 @@ router.post('/', authenticateToken, requireAdmin, async (req: AuthenticatedReque
   const targetMonday = getMondayOfDate(weekStartDate);
 
   try {
+    const ownProducts = await prisma.product.findMany({
+      where: { id: { in: productIds } },
+      select: { id: true },
+    });
+    if (ownProducts.length !== new Set(productIds).size) {
+      return res.status(400).json({ error: 'One or more products do not belong to this bakery' });
+    }
     // 1. Upsert the WeeklyMenu container
     const menu = await prisma.weeklyMenu.upsert({
-      where: { weekStartDate: targetMonday },
+      where: weeklyMenuWhere(targetMonday),
       update: {},
       create: { weekStartDate: targetMonday },
     });

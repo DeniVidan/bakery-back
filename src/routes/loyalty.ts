@@ -1,5 +1,5 @@
 import { Router, Response } from 'express';
-import prisma from '../prisma';
+import prisma, { settingWhere } from '../prisma';
 import { authenticateToken, requireApproved, requireAdmin, AuthenticatedRequest } from '../middleware/auth';
 
 const router = Router();
@@ -47,7 +47,7 @@ router.get('/status', authenticateToken, requireApproved, async (req: Authentica
     // Fetch manual offline stamps from settings model
     const manualKey = `loyalty_manual:${targetUserId}`;
     const manualSetting = await prisma.setting.findUnique({
-      where: { key: manualKey }
+      where: settingWhere(manualKey)
     });
     const manualItems = manualSetting ? parseInt(manualSetting.value, 10) : 0;
 
@@ -83,7 +83,7 @@ router.get('/status', authenticateToken, requireApproved, async (req: Authentica
     // Fetch total redeemed loaves from settings model
     const redemptionKey = `loyalty_redeemed:${targetUserId}`;
     const redemptionSetting = await prisma.setting.findUnique({
-      where: { key: redemptionKey }
+      where: settingWhere(redemptionKey)
     });
     const freeRedeemed = redemptionSetting ? parseInt(redemptionSetting.value, 10) : 0;
     const freeRemaining = Math.max(0, freeEarned - freeRedeemed);
@@ -220,7 +220,7 @@ router.post('/redeem', authenticateToken, requireAdmin, async (req: Authenticate
 
     const manualKey = `loyalty_manual:${userId}`;
     const manualSetting = await prisma.setting.findUnique({
-      where: { key: manualKey }
+      where: settingWhere(manualKey)
     });
     const manualItems = manualSetting ? parseInt(manualSetting.value, 10) : 0;
 
@@ -236,7 +236,7 @@ router.post('/redeem', authenticateToken, requireAdmin, async (req: Authenticate
     // Fetch current redemption count
     const redemptionKey = `loyalty_redeemed:${userId}`;
     const redemptionSetting = await prisma.setting.findUnique({
-      where: { key: redemptionKey }
+      where: settingWhere(redemptionKey)
     });
     const currentRedeemed = redemptionSetting ? parseInt(redemptionSetting.value, 10) : 0;
 
@@ -248,7 +248,7 @@ router.post('/redeem', authenticateToken, requireAdmin, async (req: Authenticate
 
     // Save/Upsert new redeemed count
     await prisma.setting.upsert({
-      where: { key: redemptionKey },
+      where: settingWhere(redemptionKey),
       update: { value: String(nextRedeemedCount) },
       create: { key: redemptionKey, value: String(nextRedeemedCount) }
     });
@@ -285,13 +285,13 @@ router.post('/adjust-manual', authenticateToken, requireAdmin, async (req: Authe
 
     const manualKey = `loyalty_manual:${userId}`;
     const manualSetting = await prisma.setting.findUnique({
-      where: { key: manualKey }
+      where: settingWhere(manualKey)
     });
     const currentManualCount = manualSetting ? parseInt(manualSetting.value, 10) : 0;
     const nextManualCount = Math.max(0, currentManualCount + adjustment);
 
     await prisma.setting.upsert({
-      where: { key: manualKey },
+      where: settingWhere(manualKey),
       update: { value: String(nextManualCount) },
       create: { key: manualKey, value: String(nextManualCount) }
     });

@@ -1,5 +1,5 @@
 import { Router, Response } from 'express';
-import prisma from '../prisma';
+import prisma, { settingWhere } from '../prisma';
 import { authenticateToken, requireApproved, requireAdmin, AuthenticatedRequest } from '../middleware/auth';
 import { dateForPickupSlot, getCustomerAvailability, getMondayOfDate, localIsoDate } from '../schedule';
 
@@ -178,6 +178,16 @@ router.post('/', authenticateToken, requireApproved, async (req: AuthenticatedRe
   }
 
   try {
+    const ownVariants = await prisma.productVariant.findMany({
+      where: {
+        id: { in: items.map((item: any) => item.productVariantId) },
+        product: { bakeryId: req.user!.bakeryId },
+      },
+      select: { id: true },
+    });
+    if (ownVariants.length !== new Set(items.map((item: any) => item.productVariantId)).size) {
+      return res.status(400).json({ error: 'One or more products do not belong to this bakery' });
+    }
     let selectedAvailability: Awaited<ReturnType<typeof getCustomerAvailability>> | null = null;
     if (req.user.role !== 'ADMIN' && pickupSlot) {
       selectedAvailability = await getCustomerAvailability();
@@ -194,12 +204,12 @@ router.post('/', authenticateToken, requireApproved, async (req: AuthenticatedRe
     // Lead-time cut-off validation for non-admin customers
     if (req.user.role !== 'ADMIN' && pickupSlot) {
       const leadTimeSetting = await prisma.setting.findUnique({
-        where: { key: 'leadTimeHours' }
+        where: settingWhere('leadTimeHours')
       });
       const leadTimeHours = leadTimeSetting ? parseInt(leadTimeSetting.value, 10) : 72;
 
       const bakeTimeSetting = await prisma.setting.findUnique({
-        where: { key: 'bakeTimeOfDay' }
+        where: settingWhere('bakeTimeOfDay')
       });
       const bakeTimeStr = bakeTimeSetting ? bakeTimeSetting.value : '06:00';
       let startHours = 6;
@@ -323,7 +333,7 @@ router.post('/', authenticateToken, requireApproved, async (req: AuthenticatedRe
       // 2. Fetch already redeemed count from settings
       const redemptionKey = `loyalty_redeemed:${targetUserId}`;
       const redemptionSetting = await prisma.setting.findUnique({
-        where: { key: redemptionKey }
+        where: settingWhere(redemptionKey)
       });
       const currentRedeemed = redemptionSetting ? parseInt(redemptionSetting.value, 10) : 0;
       const freeRemaining = Math.max(0, freeEarned - currentRedeemed);
@@ -337,7 +347,7 @@ router.post('/', authenticateToken, requireApproved, async (req: AuthenticatedRe
       // 3. Deduct coupons by incrementing the redeemed setting key
       const nextRedeemed = currentRedeemed + totalCouponsApplied;
       await prisma.setting.upsert({
-        where: { key: redemptionKey },
+        where: settingWhere(redemptionKey),
         update: { value: String(nextRedeemed) },
         create: { key: redemptionKey, value: String(nextRedeemed) }
       });
@@ -585,7 +595,7 @@ router.put('/:id', authenticateToken, requireAdmin, async (req: AuthenticatedReq
             itemUpdateData.quantity = isNaN(qty) || qty <= 0 ? 1 : qty;
           }
           await prisma.orderItem.update({
-            where: { id: item.id },
+            where: { id: item.id, orderId: id },
             data: itemUpdateData
           });
         }
@@ -741,7 +751,7 @@ router.get('/:id/metadata', authenticateToken, requireAdmin, async (req: Authent
   try {
     const metaKey = `order_meta:${id}`;
     const setting = await prisma.setting.findUnique({
-      where: { key: metaKey }
+      where: settingWhere(metaKey)
     });
     return res.json(setting ? JSON.parse(setting.value) : {});
   } catch (error) {
@@ -757,7 +767,7 @@ router.post('/:id/metadata', authenticateToken, requireAdmin, async (req: Authen
   try {
     const metaKey = `order_meta:${id}`;
     await prisma.setting.upsert({
-      where: { key: metaKey },
+      where: settingWhere(metaKey),
       update: { value: JSON.stringify(metadata) },
       create: { key: metaKey, value: JSON.stringify(metadata) }
     });

@@ -26,13 +26,35 @@ enum OrderStatus {
   COMPLETED
 }
 
+model Bakery {
+  id            String          @id @default(uuid())
+  name          String
+  code          String          @unique
+  ownerId       String?         @unique
+  suspendedAt   DateTime?
+  createdAt     DateTime        @default(now())
+  owner         User?           @relation("BakeryOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  users         User[]          @relation("BakeryMembers")
+  products      Product[]
+  weeklyMenus   WeeklyMenu[]
+  orders        Order[]
+  batches       Batch[]
+  standingOrders StandingOrder[]
+  settings      Setting[]
+}
+
 model User {
   id             String          @id @default(uuid())
+  bakeryId       String          @default("default-bakery")
+  bakery         Bakery          @relation("BakeryMembers", fields: [bakeryId], references: [id], onDelete: Cascade)
+  ownedBakery    Bakery?         @relation("BakeryOwner")
+  isPlatformOwner Boolean        @default(false)
   name           String
   email          String          @unique
   password       String?         // Nullable for Google OAuth users
   role           Role            @default(CUSTOMER)
   status         UserStatus      @default(PENDING)
+  suspendedAt    DateTime?
   phone          String?         // For WhatsApp deep-linking alerts
   createdAt      DateTime        @default(now())
   orders         Order[]
@@ -41,6 +63,8 @@ model User {
 
 model Product {
   id          String              @id @default(uuid())
+  bakeryId    String              @default("default-bakery")
+  bakery      Bakery              @relation(fields: [bakeryId], references: [id], onDelete: Cascade)
   name        String
   description String
   active      Boolean             @default(true)
@@ -75,8 +99,12 @@ model Recipe {
 
 model WeeklyMenu {
   id            String              @id @default(uuid())
-  weekStartDate DateTime            @unique // Unique week starting date (e.g. normalized to Monday)
+  bakeryId      String              @default("default-bakery")
+  bakery        Bakery              @relation(fields: [bakeryId], references: [id], onDelete: Cascade)
+  weekStartDate DateTime
   products      WeeklyMenuProduct[]
+
+  @@unique([bakeryId, weekStartDate])
 }
 
 model WeeklyMenuProduct {
@@ -91,6 +119,8 @@ model WeeklyMenuProduct {
 
 model Order {
   id         String      @id @default(uuid())
+  bakeryId   String      @default("default-bakery")
+  bakery     Bakery      @relation(fields: [bakeryId], references: [id], onDelete: Cascade)
   userId     String
   user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
   status     OrderStatus @default(PENDING)
@@ -104,7 +134,7 @@ model Order {
   source        String      @default("CUSTOMER") // CUSTOMER, ADMIN, SUBSCRIPTION
   subscriptionWeekStart DateTime?
 
-  @@unique([userId, subscriptionWeekStart])
+  @@unique([bakeryId, userId, subscriptionWeekStart])
 }
 
 model OrderItem {
@@ -120,6 +150,8 @@ model OrderItem {
 
 model Batch {
   id           String      @id @default(uuid())
+  bakeryId     String      @default("default-bakery")
+  bakery       Bakery      @relation(fields: [bakeryId], references: [id], onDelete: Cascade)
   date         DateTime    @default(now())
   status       String      @default("DRAFT") // DRAFT, LOCKED
   ordersClosed Boolean     @default(false)
@@ -128,6 +160,8 @@ model Batch {
 
 model StandingOrder {
   id               String         @id @default(uuid())
+  bakeryId         String         @default("default-bakery")
+  bakery           Bakery         @relation(fields: [bakeryId], references: [id], onDelete: Cascade)
   userId           String
   user             User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   productVariantId String
@@ -141,7 +175,12 @@ model StandingOrder {
 }
 
 model Setting {
-  key   String @id
-  value String
+  id       String @id @default(uuid())
+  bakeryId String @default("default-bakery")
+  bakery   Bakery @relation(fields: [bakeryId], references: [id], onDelete: Cascade)
+  key      String
+  value    String
+
+  @@unique([bakeryId, key])
 }
 

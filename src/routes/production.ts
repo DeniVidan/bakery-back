@@ -1,5 +1,5 @@
 import { Router, Response } from 'express';
-import prisma from '../prisma';
+import prisma, { settingWhere } from '../prisma';
 import { authenticateToken, requireAdmin, AuthenticatedRequest } from '../middleware/auth';
 import { flattenRecipe } from '../recipe';
 
@@ -26,7 +26,7 @@ router.get('/calculations', authenticateToken, requireAdmin, async (req: Authent
   try {
     // Fetch doughWasteFactor from settings
     const doughWasteSetting = await prisma.setting.findUnique({
-      where: { key: 'doughWasteFactor' },
+      where: settingWhere('doughWasteFactor'),
     });
     const doughWasteFactorStr = doughWasteSetting?.value;
     const doughWasteFactor = (doughWasteFactorStr && !isNaN(parseFloat(doughWasteFactorStr))) ? parseFloat(doughWasteFactorStr) : 5; // default 5%
@@ -483,11 +483,11 @@ async function adjustPantryStockForBatch(batchId: string, action: 'deduct' | 're
     });
 
     // Fetch settings needed for starter calculation
-    const startersSetting = await prisma.setting.findUnique({ where: { key: 'starters' } });
-    const wasteFactorSetting = await prisma.setting.findUnique({ where: { key: 'starterWasteFactor' } });
-    const seedSetting = await prisma.setting.findUnique({ where: { key: 'availableStarterSeed' } });
-    const reserveSetting = await prisma.setting.findUnique({ where: { key: 'starterReserve' } });
-    const ratioSetting = await prisma.setting.findUnique({ where: { key: 'starterPresetRatio' } });
+    const startersSetting = await prisma.setting.findUnique({ where: settingWhere('starters') });
+    const wasteFactorSetting = await prisma.setting.findUnique({ where: settingWhere('starterWasteFactor') });
+    const seedSetting = await prisma.setting.findUnique({ where: settingWhere('availableStarterSeed') });
+    const reserveSetting = await prisma.setting.findUnique({ where: settingWhere('starterReserve') });
+    const ratioSetting = await prisma.setting.findUnique({ where: settingWhere('starterPresetRatio') });
 
     let configuredStarters: any[] = [];
     if (startersSetting && startersSetting.value) {
@@ -619,7 +619,7 @@ async function adjustPantryStockForBatch(batchId: string, action: 'deduct' | 're
 
     // 3. Retrieve current pantryStock from Settings
     const stockSetting = await prisma.setting.findUnique({
-      where: { key: 'pantryStock' },
+      where: settingWhere('pantryStock'),
     });
 
     const defaultStock: Record<string, number> = {
@@ -678,7 +678,7 @@ async function adjustPantryStockForBatch(batchId: string, action: 'deduct' | 're
 
     // 5. Save back to Setting
     await prisma.setting.upsert({
-      where: { key: 'pantryStock' },
+      where: settingWhere('pantryStock'),
       update: { value: JSON.stringify(currentStock) },
       create: { key: 'pantryStock', value: JSON.stringify(currentStock) },
     });
@@ -856,7 +856,7 @@ router.get('/forecast', authenticateToken, requireAdmin, async (req: Authenticat
   try {
     // Fetch doughWasteFactor from settings
     const doughWasteSetting = await prisma.setting.findUnique({
-      where: { key: 'doughWasteFactor' },
+      where: settingWhere('doughWasteFactor'),
     });
     const doughWasteFactorStr = doughWasteSetting?.value;
     const doughWasteFactor = (doughWasteFactorStr && !isNaN(parseFloat(doughWasteFactorStr))) ? parseFloat(doughWasteFactorStr) : 5; // default 5%

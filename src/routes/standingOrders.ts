@@ -1,22 +1,25 @@
 import { Router, Response } from 'express';
-import prisma from '../prisma';
+import prisma, { weeklyMenuWhere, runInBakery, runWithoutBakery, tenantStorage } from '../prisma';
 import { authenticateToken, requireApproved, requireAdmin, AuthenticatedRequest } from '../middleware/auth';
 import { findOrCreateBatchForSlot } from './orders';
 import { dateForSubscriptionSlot, getMondayOfDate, localIsoDate } from '../schedule';
 
 const router = Router();
 
-let generationPromise: Promise<number> | null = null;
+const generationPromises = new Map<string, Promise<number>>();
 export const ensureSubscriptionOrdersGenerated = () => {
-  if (!generationPromise) {
-    generationPromise = runSubscriptionOrderGeneration()
+  const bakeryId = tenantStorage.getStore()?.bakeryId;
+  if (!bakeryId) return runSubscriptionOrderGeneration();
+  if (!generationPromises.has(bakeryId)) {
+    const promise = runSubscriptionOrderGeneration(bakeryId)
       .catch(error => {
         console.error('Subscription regeneration failed:', error);
         return 0;
       })
-      .finally(() => { generationPromise = null; });
+      .finally(() => { generationPromises.delete(bakeryId); });
+    generationPromises.set(bakeryId, promise);
   }
-  return generationPromise;
+  return generationPromises.get(bakeryId)!;
 };
 
 const includeSubscriptionRelations = {
@@ -27,11 +30,14 @@ const includeSubscriptionRelations = {
 async function validateSubscriptionItems(userId: string, items: Array<{ productVariantId: string; quantity: number }>) {
   if (items.length === 0) throw new Error('At least one valid product variant and quantity are required.');
   const variants = await prisma.productVariant.findMany({
-    where: { id: { in: items.map(item => item.productVariantId) } },
+    where: {
+      id: { in: items.map(item => item.productVariantId) },
+      product: { bakeryId: (await prisma.user.findUnique({ where: { id: userId }, select: { bakeryId: true } }))?.bakeryId },
+    },
     include: { product: true },
   });
   if (variants.length !== items.length) throw new Error('One or more subscribed items no longer exist.');
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { status: true } });
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { status: true, bakeryId: true } });
   if (!user) throw new Error('The selected customer does not exist.');
   if (user.status !== 'APPROVED') throw new Error('Only approved customers can have subscriptions.');
 }
@@ -52,7 +58,7 @@ router.get('/', authenticateToken, requireApproved, async (req: AuthenticatedReq
       if (subscription.active && nextPickup) {
         const weekStart = getMondayOfDate(nextPickup);
         const menu = await prisma.weeklyMenu.findUnique({
-          where: { weekStartDate: weekStart },
+          where: weeklyMenuWhere(weekStart),
           include: { products: true },
         });
         if (menu && !menu.products.some(item => item.productId === subscription.productVariant.productId)) {
@@ -189,7 +195,18 @@ router.delete('/:id', authenticateToken, requireApproved, async (req: Authentica
   }
 });
 
-export async function runSubscriptionOrderGeneration(): Promise<number> {
+export async function runSubscriptionOrderGeneration(requestedBakeryId?: string): Promise<number> {
+  if (!requestedBakeryId) {
+    const bakeryId = tenantStorage.getStore()?.bakeryId;
+    if (bakeryId) requestedBakeryId = bakeryId;
+    else {
+      const bakeries = await runWithoutBakery(() => prisma.bakery.findMany({ select: { id: true } }));
+      let total = 0;
+      for (const bakery of bakeries) total += await runInBakery(bakery.id, () => runSubscriptionOrderGeneration(bakery.id));
+      return total;
+    }
+  }
+  return runInBakery(requestedBakeryId, async () => {
   const subscriptions = await prisma.standingOrder.findMany({
     where: { active: true },
     include: { productVariant: { include: { product: true } } },
@@ -207,7 +224,7 @@ export async function runSubscriptionOrderGeneration(): Promise<number> {
     const weekStart = getMondayOfDate(pickupDate);
 
     const menu = await prisma.weeklyMenu.findUnique({
-      where: { weekStartDate: weekStart },
+      where: weeklyMenuWhere(weekStart),
       include: { products: true },
     });
     // No menu means legacy/all-active subscriptions continue. A published menu is an explicit block-list.
@@ -275,6 +292,7 @@ export async function runSubscriptionOrderGeneration(): Promise<number> {
     }
   }
   return generatedCount;
+  });
 }
 
 router.post('/generate-orders', authenticateToken, requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {

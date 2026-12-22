@@ -1,11 +1,11 @@
 import { Router, Response } from 'express';
-import prisma from '../prisma';
-import { authenticateToken, requireAdmin, AuthenticatedRequest } from '../middleware/auth';
+import prisma, { settingWhere } from '../prisma';
+import { authenticateToken, requireAdmin, requireApproved, AuthenticatedRequest } from '../middleware/auth';
 
 const router = Router();
 
 // GET /api/settings - Fetch all settings
-router.get('/', async (req, res) => {
+router.get('/', authenticateToken, requireApproved, async (req, res) => {
   try {
     const settings = await prisma.setting.findMany();
     const dict: Record<string, string> = {};
@@ -42,7 +42,7 @@ router.post('/', authenticateToken, requireAdmin, async (req: AuthenticatedReque
 
   try {
     const setting = await prisma.setting.upsert({
-      where: { key },
+      where: settingWhere(key),
       update: { value },
       create: { key, value },
     });

@@ -15,6 +15,7 @@ import productionRouter from './routes/production';
 import standingOrdersRouter from './routes/standingOrders';
 import settingsRouter from './routes/settings';
 import loyaltyRouter from './routes/loyalty';
+import bakeryRouter from './routes/bakery';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -27,7 +28,7 @@ const ALLOWED_ORIGINS = process.env.FRONTEND_URL
 app.use(cors({
   origin: ALLOWED_ORIGINS,
   methods: ['GET', 'POST', 'PUT', 'DELETE'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Bakery-Id'],
 }));
 
 // Payload parsing
@@ -43,6 +44,7 @@ app.use('/api/production', productionRouter);
 app.use('/api/standing-orders', standingOrdersRouter);
 app.use('/api/settings', settingsRouter);
 app.use('/api/loyalty', loyaltyRouter);
+app.use('/api/bakeries', bakeryRouter);
 
 import { runSubscriptionOrderGeneration } from './routes/standingOrders';
 
